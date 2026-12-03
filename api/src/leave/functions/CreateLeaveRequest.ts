@@ -6,7 +6,7 @@ import { getTenantConfig } from "../../shared/lib/tenantConfig";
 import { getApprovalChainFor, getSetupRows, resolveChainTokens } from "../lib/setup";
 import { sendLeaveActivityNotification } from "../lib/activityNotification";
 import { sendApprovalActionEmail } from "../lib/emailNotification";
-import { formatDate } from "../../shared/lib/dates";
+import { countLeaveDays, formatDate, toDateKey } from "../../shared/lib/dates";
 import { adjustTakenDays } from "../lib/leaveStatus";
 import { getActionTypeCodeById } from "../lib/actionTypes";
 import { getTeamsDeepLink } from "../../shared/lib/teamsLink";
@@ -31,19 +31,6 @@ type CreateLeaveRequestBody = {
 
 function rangesOverlap(startA: Date, endA: Date, startB: Date, endB: Date): boolean {
     return startA <= endB && startB <= endA;
-}
-
-function countBusinessDays(start: Date, end: Date): number {
-    let count = 0;
-    const day = new Date(start);
-    while (day <= end) {
-        const weekday = day.getDay();
-        if (weekday !== 0 && weekday !== 6) {
-            count++;
-        }
-        day.setDate(day.getDate() + 1);
-    }
-    return count;
 }
 
 function parseAndValidateBody(raw: unknown): CreateLeaveRequestBody {
@@ -104,7 +91,7 @@ export async function CreateLeaveRequest(request: HttpRequest, context: Invocati
             "TeamsActivity.Send",
             "User.Read",
         ]);
-        const { siteId, leaveRequestsListId, leaveStatusListId, actionTypeListId, setupListId } =
+        const { siteId, leaveRequestsListId, leaveStatusListId, actionTypeListId, setupListId, holidaySetupListId } =
             await getTenantConfig(tenantId);
 
         const graphClient = Client.init({
@@ -128,7 +115,15 @@ export async function CreateLeaveRequest(request: HttpRequest, context: Invocati
 
         const startDate = new Date(body.startDate);
         const endDate = new Date(body.endDate);
-        const takenDays = countBusinessDays(startDate, endDate);
+        // Weekends and legal holidays (LR_HolidaySetup) don't consume leave days.
+        const holidayItems = await getAllListItems(graphClient, siteId, holidaySetupListId);
+        const holidayDateKeys = new Set<string>(
+            holidayItems
+                .map((item: { fields: Record<string, string> }) => item.fields.HolidayDate)
+                .filter(Boolean)
+                .map((d: string) => toDateKey(d))
+        );
+        const takenDays = countLeaveDays(body.startDate, body.endDate, holidayDateKeys);
 
         const existingRequestItems = await getAllListItems(graphClient, siteId, leaveRequestsListId);
 
