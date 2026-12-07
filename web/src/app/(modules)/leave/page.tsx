@@ -156,6 +156,19 @@ function initials(name: string): string {
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
 }
 
+// Splits a year's taken days into Holiday / Bonus Days / everything else.
+function splitTaken(y: { takenByType: { actionTypeName: string; days: number }[] }) {
+  let holiday = 0;
+  let bonus = 0;
+  let others = 0;
+  for (const t of y.takenByType) {
+    if (t.actionTypeName === "Holiday") holiday += t.days;
+    else if (t.actionTypeName === "Bonus Days") bonus += t.days;
+    else others += t.days;
+  }
+  return { holiday, bonus, others };
+}
+
 function isCancellable(status: string): boolean {
   return status !== "DECLINED" && status !== "CANCELLED";
 }
@@ -257,7 +270,7 @@ export default function LeavePage() {
     [employees]
   );
   const [activeTab, setActiveTab] = useState<Tab>("myRequests");
-  const [myRequestsStatusFilter, setMyRequestsStatusFilter] = useState<string>("APPROVED");
+  const [myRequestsStatusFilter, setMyRequestsStatusFilter] = useState<string[]>(["PENDING", "APPROVED"]);
   const [participatedStatusFilter, setParticipatedStatusFilter] = useState<string>("APPROVED");
 
   const [showNewRequestForm, setShowNewRequestForm] = useState(false);
@@ -451,10 +464,10 @@ export default function LeavePage() {
     });
     lines.push("");
     lines.push("Yearly breakdown");
-    lines.push("Year,Holiday Allocated,Total Taken,Breakdown");
+    lines.push("Year,Holiday Allocated,Total Holiday,Total Bonus,Total Others");
     report.yearlyBreakdown.forEach((y) => {
-      const breakdown = y.takenByType.map((t) => `${t.actionTypeName} ${t.days}`).join("; ");
-      lines.push(`${y.year},${y.holidayAllocatedThisYear ?? ""},${y.totalTaken},"${breakdown}"`);
+      const s = splitTaken(y);
+      lines.push(`${y.year},${y.holidayAllocatedThisYear ?? ""},${s.holiday},${s.bonus},${s.others}`);
     });
     lines.push("");
     lines.push(`History (status: ${reportStatusFilter.join(", ") || "none selected"})`);
@@ -1347,20 +1360,30 @@ export default function LeavePage() {
               )}
 
               <div className="flex items-center justify-between gap-3">
-                <label className="flex items-center gap-2 text-xs font-semibold text-ink-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2">
                   Status
-                  <select
-                    value={myRequestsStatusFilter}
-                    onChange={(e) => setMyRequestsStatusFilter(e.target.value)}
-                    className={fieldClass}
-                  >
-                    <option value="ALL">All</option>
-                    <option value="PENDING">Pending</option>
-                    <option value="APPROVED">Approved</option>
-                    <option value="DECLINED">Declined</option>
-                    <option value="CANCELLED">Cancelled</option>
-                  </select>
-                </label>
+                  <div className="flex flex-wrap gap-1">
+                    {(["PENDING", "APPROVED", "DECLINED", "CANCELLED"] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        aria-pressed={myRequestsStatusFilter.includes(st)}
+                        onClick={() =>
+                          setMyRequestsStatusFilter((prev) =>
+                            prev.includes(st) ? prev.filter((s) => s !== st) : [...prev, st]
+                          )
+                        }
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase transition-colors ${
+                          myRequestsStatusFilter.includes(st)
+                            ? `border-transparent ${TONE_SOFT[toneForStatus(st)]}`
+                            : "border-line text-ink-3 hover:text-ink"
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <button type="button" onClick={() => setShowNewRequestForm((v) => !v)} className={btnPrimary}>
                   {showNewRequestForm ? "Cancel" : "+ New Request"}
                 </button>
@@ -1464,12 +1487,14 @@ export default function LeavePage() {
 
               {(() => {
                 const filtered =
-                  myRequestsStatusFilter === "ALL"
+                  myRequestsStatusFilter.length === 0
                     ? context.myRequests
-                    : context.myRequests.filter((lr) => lr.status === myRequestsStatusFilter);
+                    : context.myRequests.filter((lr) => myRequestsStatusFilter.includes(lr.status));
                 return filtered.length === 0 ? (
                   <p className="text-sm text-ink-2">
-                    {myRequestsStatusFilter === "ALL" ? "You have no leave requests." : "No requests match this status."}
+                    {myRequestsStatusFilter.length === 0
+                      ? "You have no leave requests."
+                      : "No requests match the selected statuses."}
                   </p>
                 ) : (
                   <ul className="flex flex-col gap-2.5">
@@ -1625,8 +1650,9 @@ export default function LeavePage() {
                             <tr className="border-b border-line bg-surface-2 text-left text-ink-2">
                               <th className="px-2.5 py-1.5 font-semibold">Year</th>
                               <th className="px-2.5 py-1.5 font-semibold">Holiday allocated</th>
-                              <th className="px-2.5 py-1.5 font-semibold">Total taken</th>
-                              <th className="px-2.5 py-1.5 font-semibold">Breakdown</th>
+                              <th className="px-2.5 py-1.5 font-semibold">Total holiday</th>
+                              <th className="px-2.5 py-1.5 font-semibold">Total bonus</th>
+                              <th className="px-2.5 py-1.5 font-semibold">Total others</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -1636,10 +1662,9 @@ export default function LeavePage() {
                                 <td className="px-2.5 py-1.5 font-mono tabular-nums text-ink">
                                   {y.holidayAllocatedThisYear ?? "—"}
                                 </td>
-                                <td className="px-2.5 py-1.5 font-mono tabular-nums text-ink">{y.totalTaken}</td>
-                                <td className="px-2.5 py-1.5 text-ink-2">
-                                  {y.takenByType.map((t) => `${t.actionTypeName} ${t.days}`).join(", ") || "—"}
-                                </td>
+                                <td className="px-2.5 py-1.5 font-mono tabular-nums text-ink">{splitTaken(y).holiday}</td>
+                                <td className="px-2.5 py-1.5 font-mono tabular-nums text-ink">{splitTaken(y).bonus}</td>
+                                <td className="px-2.5 py-1.5 font-mono tabular-nums text-ink">{splitTaken(y).others}</td>
                               </tr>
                             ))}
                           </tbody>
